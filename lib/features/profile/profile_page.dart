@@ -130,14 +130,14 @@ class ProfilePage extends StatelessWidget {
                   Icons.info_outline_rounded,
                   color: AppColors.muted,
                 ),
-                title: const Text('关于微光'),
+                title: const Text('关于 Aeon'),
                 trailing: const Text(
                   '1.0.0',
                   style: TextStyle(color: AppColors.muted, fontSize: 12),
                 ),
                 onTap: () => showAboutDialog(
                   context: context,
-                  applicationName: 'Lumina · 微光',
+                  applicationName: 'Aeon',
                   applicationVersion: '1.0.0',
                   applicationIcon: Image.asset(
                     'assets/branding/app_icon.png',

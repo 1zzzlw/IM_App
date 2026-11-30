@@ -23,6 +23,8 @@ class AppState extends ChangeNotifier {
     api.onTokens = _persistSession;
     api.onExpired = () => logout(reason: '登录已过期，请重新登录');
     socket.beforeReconnect = api.refresh;
+    socket.onSessionReplaced = () =>
+        logout(reason: '该账号已在同类型的其他设备登录，你已退出登录。');
     _frames = socket.frames.stream.listen(
       _onFrame,
       onError: (Object e) {
@@ -95,7 +97,6 @@ class AppState extends ChangeNotifier {
 
   Future<void> initialize() async {
     try {
-      api.deviceId = await storage.deviceId();
       final session = await storage.readSession();
       if (session['server'] == httpUrl && session['user'] is Map) {
         final savedUser = ImUser(asJson(session['user']));
@@ -150,7 +151,6 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> login(String account, String password, String captcha) async {
-    api.deviceId = await storage.deviceId();
     final result = await api.response(
       'POST',
       '/user/login',

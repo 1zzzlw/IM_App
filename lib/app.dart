@@ -212,7 +212,7 @@ class _ImAppState extends State<ImApp> with WidgetsBindingObserver {
     state: widget.state,
     mobile: widget.mobile,
     child: MaterialApp(
-      title: 'Lumina · 微光',
+      title: 'Aeon',
       debugShowCheckedModeBanner: false,
       theme: appTheme(),
       navigatorKey: navigator,

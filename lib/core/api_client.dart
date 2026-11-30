@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import 'models.dart';
 
@@ -30,7 +31,7 @@ class ApiClient {
   String accessToken = '';
   String refreshToken = '';
   String userId = '';
-  String deviceId = '';
+  static const _clientSlot = kIsWeb ? 'desktop' : 'app';
   Future<void> Function()? onTokens;
   Future<void> Function()? onExpired;
   Future<void>? _refreshing;
@@ -102,7 +103,7 @@ class ApiClient {
       options: Options(
         headers: {
           'Authorization': credential,
-          if (deviceId.isNotEmpty) 'X-Device-Id': deviceId,
+          'X-Device-Id': _clientSlot,
         },
       ),
     );
@@ -172,8 +173,8 @@ class ApiClient {
               'Authorization': usesRefreshToken(path)
                   ? refreshToken
                   : accessToken,
-            if (path == '/user/login' && deviceId.isNotEmpty)
-              'X-Device-Id': deviceId,
+            if (path == '/user/login' || path == '/user/register')
+              'X-Device-Id': _clientSlot,
           },
         ),
       );

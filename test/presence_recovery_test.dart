@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -106,6 +107,43 @@ void main() {
       for (final connection in connections) {
         await connection.close();
       }
+      await server.close(force: true);
+    }
+  });
+
+  test('收到顶号关闭码后退出登录并清理本地凭据', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final connected = Completer<WebSocket>();
+    server.listen((request) async {
+      final peer = await WebSocketTransformer.upgrade(request);
+      peer.listen((_) {});
+      connected.complete(peer);
+    });
+    SharedPreferences.setMockInitialValues({
+      'im.ws': 'ws://127.0.0.1:${server.port}/ws',
+    });
+    final storage = MemoryStorage(await SharedPreferences.getInstance());
+    final socket = im.ImSocket();
+    final api = FixtureApi();
+    final app = AppState(storage, client: api, connection: socket);
+    final loggedOut = Completer<void>();
+    app.addListener(() {
+      if (app.user == null && app.notice != null && !loggedOut.isCompleted) {
+        loggedOut.complete();
+      }
+    });
+    try {
+      await app.acceptUser({'id': '100', 'username': '测试用户'});
+      final peer = await connected.future.timeout(const Duration(seconds: 5));
+      await peer.close(4001, 'session_replaced');
+      await loggedOut.future.timeout(const Duration(seconds: 5));
+      expect(app.notice, contains('其他设备登录'));
+      expect(storage.session, isEmpty);
+      expect(api.accessToken, isEmpty);
+      expect(api.refreshToken, isEmpty);
+      expect(socket.state, im.ConnectionState.offline);
+    } finally {
+      app.dispose();
       await server.close(force: true);
     }
   });

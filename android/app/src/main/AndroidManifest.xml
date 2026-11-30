@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <application
-        android:label="微光"
+        android:label="Aeon"
         android:usesCleartextTraffic="true"
         android:allowBackup="false"
         android:name=".ImApplication"

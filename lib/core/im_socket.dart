@@ -9,6 +9,7 @@ enum ConnectionState { offline, connecting, online, reconnecting }
 
 /// 单连接、单心跳、单重连定时器；generation 防止旧连接回调污染新会话。
 class ImSocket {
+  static const _sessionReplacedCloseCode = 4001;
   final frames = StreamController<ImFrame>.broadcast();
   final states = StreamController<ConnectionState>.broadcast();
   WebSocketChannel? _channel;
@@ -25,6 +26,7 @@ class ImSocket {
   late String url;
   late Future<String> Function() token;
   Future<void> Function()? beforeReconnect;
+  Future<void> Function()? onSessionReplaced;
 
   void _set(ConnectionState value) {
     state = value;
@@ -74,7 +76,15 @@ class ImSocket {
           }
         },
         onError: (Object _) => _lost(generation),
-        onDone: () => _lost(generation),
+        onDone: () {
+          if (generation != _generation || _stopped) return;
+          if (channel.closeCode == _sessionReplacedCloseCode) {
+            disconnect();
+            unawaited(onSessionReplaced?.call());
+            return;
+          }
+          _lost(generation);
+        },
       );
       await channel.ready.timeout(const Duration(seconds: 15));
       if (generation != _generation || _stopped) return;
