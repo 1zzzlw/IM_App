@@ -74,7 +74,7 @@ void main() {
       expect(announced['redPacketId'], 'packet');
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
-      await app.logout();
+      await tester.runAsync(app.logout);
       app.dispose();
       await tester.pump();
     },

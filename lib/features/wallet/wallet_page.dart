@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/models.dart';
 import '../../ui/components.dart';
 import '../../ui/theme.dart';
+import '../moments/moments_page.dart' show MomentDetailPage;
 
 /// 金额先按分校验，提交十进制字符串，避免浮点计算影响支付参数。
 String validAmount(String input) {
@@ -239,12 +240,26 @@ class _WalletRecordsPageState extends State<WalletRecordsPage> {
                           ? labels[number(record['type']).clamp(0, 8)]
                           : str(record['remark']),
                     ),
-                    subtitle: Text(
-                      str(record['createTime'] ?? record['createdAt']),
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: AppColors.muted,
-                      ),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          str(record['createTime'] ?? record['createdAt']),
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                        if ([3, 4].contains(number(record['type'])) &&
+                            str(record['businessId']).isNotEmpty)
+                          TextButton(
+                            onPressed: () => pushPage(
+                              context,
+                              MomentDetailPage(id: str(record['businessId'])),
+                            ),
+                            child: const Text('查看原帖 ›'),
+                          ),
+                      ],
                     ),
                     trailing: Text(
                       '¥ ${money(record['amount'])}',

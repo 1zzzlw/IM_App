@@ -25,6 +25,34 @@ class SessionStorage {
   Future<void> saveSession(Json value) =>
       secure.write(key: 'im.session', value: jsonEncode(value));
   Future<void> clearSession() => secure.delete(key: 'im.session');
+
+  List<Json> recentAccounts(String server) {
+    final key = 'im.recent.${Uri.encodeComponent(server)}';
+    try {
+      return asList(jsonDecode(preferences.getString(key) ?? '[]'));
+    } on FormatException {
+      return [];
+    }
+  }
+
+  Future<void> recordRecentAccount(String server, ImUser user) async {
+    final account = user.account.trim();
+    if (account.isEmpty) return;
+    final key = 'im.recent.${Uri.encodeComponent(server)}';
+    // 最近账号只记展示信息。同一个登录名保留最新一条，凭据仍在系统安全存储。
+    final recent = [
+      {'account': account, 'username': user.name, 'avatar': user.avatar},
+      ...recentAccounts(server)
+          .where(
+            (item) =>
+                str(item['account']).trim().toLowerCase() !=
+                account.toLowerCase(),
+          )
+          .take(4),
+    ];
+    await preferences.setString(key, jsonEncode(recent));
+  }
+
   Json readCache(String account) {
     try {
       return asJson(

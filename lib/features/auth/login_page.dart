@@ -26,6 +26,7 @@ class _LoginPageState extends State<LoginPage> {
   int captchaRequest = 0;
   bool busy = false;
   bool hidden = true;
+  bool rememberLogin = true;
   @override
   void initState() {
     super.initState();
@@ -64,7 +65,12 @@ class _LoginPageState extends State<LoginPage> {
     if (busy || !form.currentState!.validate()) return;
     setState(() => busy = true);
     try {
-      await AppScope.of(context).login(account.text, password.text, code.text);
+      await AppScope.of(context).login(
+        account.text,
+        password.text,
+        code.text,
+        rememberLogin: rememberLogin,
+      );
     } catch (e) {
       if (mounted) {
         toast(context, e.toString());
@@ -75,12 +81,68 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
+  Future<void> retryRememberedLogin() async {
+    if (busy) return;
+    final app = AppScope.of(context);
+    setState(() => busy = true);
+    await app.restoreSavedLogin();
+    if (!mounted) return;
+    setState(() => busy = false);
+    if (app.notice != null) toast(context, app.notice!);
+  }
+
   @override
   void dispose() {
     account.dispose();
     password.dispose();
     code.dispose();
     super.dispose();
+  }
+
+  Widget? recentMenu(BuildContext context) {
+    final recent = AppScope.of(context).recentAccounts;
+    if (recent.isEmpty) return null;
+    return PopupMenuButton<String>(
+      tooltip: '最近登录',
+      enabled: !busy,
+      onSelected: (value) {
+        account.text = value;
+        password.clear();
+        code.clear();
+      },
+      itemBuilder: (context) => [
+        for (final item in recent)
+          PopupMenuItem(
+            value: str(item['account']),
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: UserAvatar(
+                name: str(item['username']),
+                url: str(item['avatar']),
+                size: 30,
+              ),
+              title: Text(
+                str(item['username']).isEmpty
+                    ? str(item['account'])
+                    : str(item['username']),
+              ),
+              subtitle: Text(str(item['account'])),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget? rememberedButton(BuildContext context) {
+    final remembered = AppScope.of(context).rememberedUser;
+    if (remembered == null) return null;
+    return TextButton.icon(
+      onPressed: busy ? null : retryRememberedLogin,
+      icon: const Icon(Icons.login_rounded),
+      label: Text(
+        '继续登录 ${remembered.name.isEmpty ? remembered.account : remembered.name}',
+      ),
+    );
   }
 
   @override
@@ -143,9 +205,12 @@ class _LoginPageState extends State<LoginPage> {
                               controller: account,
                               textInputAction: TextInputAction.next,
                               autofillHints: const [AutofillHints.username],
-                              decoration: const InputDecoration(
+                              decoration: InputDecoration(
                                 hintText: '你的账号',
-                                prefixIcon: Icon(Icons.person_outline_rounded),
+                                prefixIcon: const Icon(
+                                  Icons.person_outline_rounded,
+                                ),
+                                suffixIcon: recentMenu(context),
                               ),
                               validator: (v) => v == null || v.trim().isEmpty
                                   ? '请输入账号'
@@ -283,7 +348,19 @@ class _LoginPageState extends State<LoginPage> {
                                   ],
                                 ),
                               ),
-                            const SizedBox(height: 26),
+                            CheckboxListTile(
+                              value: rememberLogin,
+                              onChanged: busy
+                                  ? null
+                                  : (value) => setState(
+                                      () => rememberLogin = value ?? false,
+                                    ),
+                              contentPadding: EdgeInsets.zero,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              title: const Text('记住登录状态'),
+                            ),
+                            ?rememberedButton(context),
+                            const SizedBox(height: 12),
                             SizedBox(
                               width: double.infinity,
                               height: 56,

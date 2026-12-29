@@ -69,28 +69,38 @@ void main() {
   });
   tearDown(() => app.dispose());
 
-  test(
-    'cold start without network clears session but preserves chat cache',
-    () async {
-      api.dio.httpClientAdapter = FakeAdapter(
-        (options) => throw DioException(
-          requestOptions: options,
-          type: DioExceptionType.connectionError,
-        ),
-      );
-      await app.initialize();
-      expect(app.initialized, isTrue);
-      expect(app.user, isNull);
-      expect(storage.session, isEmpty);
-      expect(api.accessToken, isEmpty);
-      expect(api.refreshToken, isEmpty);
-      expect(socket.connections, 0);
-      expect(
-        asJson(storage.readCache(cacheKey)['messages']),
-        contains('200_100'),
-      );
-    },
-  );
+  test('cold start without network keeps remembered login and chat cache for retry', () async {
+    api.dio.httpClientAdapter = FakeAdapter(
+      (options) => throw DioException(
+        requestOptions: options,
+        type: DioExceptionType.connectionError,
+      ),
+    );
+    await app.initialize();
+    expect(app.initialized, isTrue);
+    expect(app.user, isNull);
+    expect(storage.session['refreshToken'], 'saved-refresh');
+    expect(api.accessToken, isEmpty);
+    expect(api.refreshToken, isEmpty);
+    expect(socket.connections, 0);
+    expect(
+      asJson(storage.readCache(cacheKey)['messages']),
+      contains('200_100'),
+    );
+    api.dio.httpClientAdapter = FakeAdapter(
+      (options) => jsonResponse(
+        {'code': 1},
+        headers: {
+          'authorization': ['Bearer recovered-access'],
+          'refreshtoken': ['recovered-refresh'],
+        },
+      ),
+    );
+    await app.restoreSavedLogin();
+    expect(app.user?.id, '100');
+    expect(storage.session['refreshToken'], 'recovered-refresh');
+    expect(socket.connections, 1);
+  });
 
   testWidgets(
     'stalled startup is cancelled within five seconds and shows login',
@@ -110,7 +120,7 @@ void main() {
         expect(find.byType(LoginPage), findsOneWidget);
         expect(find.byType(HomePage), findsNothing);
         expect(adapter.requests.single.cancelToken?.isCancelled, isTrue);
-        expect(storage.session, isEmpty);
+        expect(storage.session['refreshToken'], 'saved-refresh');
         // 即使旧请求后来返回 Token，也不能恢复已取消的登录状态。
         response.complete(
           jsonResponse(
@@ -123,7 +133,7 @@ void main() {
         await tester.pump();
         expect(app.user, isNull);
         expect(api.accessToken, isEmpty);
-        expect(storage.session, isEmpty);
+        expect(storage.session['refreshToken'], 'saved-refresh');
         expect(socket.connections, 0);
       } finally {
         if (!response.isCompleted) response.complete(success(null));
@@ -182,6 +192,31 @@ void main() {
   });
 
   test(
+    'unchecked login clears saved tokens and deduplicates recent accounts',
+    () async {
+      await storage.recordRecentAccount(
+        app.httpUrl,
+        ImUser({'id': 'old-id', 'account': ' Aeon ', 'username': '旧昵称'}),
+      );
+      await app.acceptUser({
+        'id': '100',
+        'account': 'aeon',
+        'username': '新昵称',
+      }, rememberLogin: false);
+
+      expect(app.recentAccounts.single, {
+        'account': 'aeon',
+        'username': '新昵称',
+        'avatar': '',
+      });
+      expect(storage.session, isEmpty);
+      expect(storage.recentAccounts('http://another.invalid'), isEmpty);
+      await api.onTokens!();
+      expect(storage.session, isEmpty);
+    },
+  );
+
+  test(
     'network loss after login keeps session during requests and reconnects',
     () async {
       await app.acceptUser({'id': '100', 'username': '测试用户'});
@@ -231,7 +266,7 @@ void main() {
     expect(find.byType(LoginPage), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
-    await app.logout();
+    await tester.runAsync(app.logout);
     await tester.pump();
   });
 }

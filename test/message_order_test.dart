@@ -98,7 +98,7 @@ void main() {
     }
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
-    await app.logout();
+    await tester.runAsync(app.logout);
     await tester.pump();
   });
 

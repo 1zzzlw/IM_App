@@ -23,8 +23,7 @@ class AppState extends ChangeNotifier {
     api.onTokens = _persistSession;
     api.onExpired = () => logout(reason: '登录已过期，请重新登录');
     socket.beforeReconnect = api.refresh;
-    socket.onSessionReplaced = () =>
-        logout(reason: '该账号已在同类型的其他设备登录，你已退出登录。');
+    socket.onSessionReplaced = () => logout(reason: '该账号已在同类型的其他设备登录，你已退出登录。');
     _frames = socket.frames.stream.listen(
       _onFrame,
       onError: (Object e) {
@@ -88,18 +87,32 @@ class AppState extends ChangeNotifier {
   Future<void>? _syncing;
   Timer? _cacheTimer;
   int _sessionGeneration = 0;
+  bool _rememberLogin = true;
+  bool _restoring = false;
+  ImUser? rememberedUser;
   final MessageIdGenerator _messageIds = MessageIdGenerator();
   String get wsUrl => storage.preferences.getString('im.ws') ?? defaultWs;
   String get httpUrl => api.dio.options.baseUrl;
+  List<Json> get recentAccounts => storage.recentAccounts(httpUrl);
   String get cacheKey => '${Uri.encodeComponent(httpUrl)}.${user?.id ?? ''}';
   int get unread =>
       conversations.where((c) => !c.muted).fold(0, (sum, c) => sum + c.unread);
 
   Future<void> initialize() async {
+    await restoreSavedLogin();
+    initialized = true;
+    notifyListeners();
+  }
+
+  Future<void> restoreSavedLogin() async {
+    if (_restoring || user != null) return;
+    _restoring = true;
     try {
       final session = await storage.readSession();
+      rememberedUser = null;
       if (session['server'] == httpUrl && session['user'] is Map) {
         final savedUser = ImUser(asJson(session['user']));
+        rememberedUser = savedUser;
         api.userId = savedUser.id;
         api.accessToken = str(session['accessToken']);
         api.refreshToken = str(session['refreshToken']);
@@ -111,15 +124,21 @@ class AppState extends ChangeNotifier {
         );
         try {
           await api.refresh(cancelToken: cancel);
+          _rememberLogin = true;
           user = savedUser;
+          rememberedUser = null;
+          notice = null;
           _restoreCache();
-          await _persistSession();
           unawaited(socket.connect(wsUrl, () async => api.accessToken));
+          await _persistSession();
+          await storage.recordRecentAccount(httpUrl, savedUser);
         } catch (_) {
-          // 鉴权失败已由 onExpired 退出；网络失败也放弃本次自动登录。
-          // 验证前不恢复 user，logout 不会用空列表覆盖已有聊天缓存。
-          if (api.userId.isNotEmpty || user != null) {
-            await logout(reason: '无法验证登录状态，请联网后重新登录');
+          // 凭据过期由 onExpired 清除；暂时断网只结束本次尝试，登录页仍可重试。
+          if (user == null && api.userId.isNotEmpty) {
+            api.userId = '';
+            api.accessToken = '';
+            api.refreshToken = '';
+            notice = '暂时无法验证登录，请检查网络后重试';
           }
         } finally {
           deadline.cancel();
@@ -127,12 +146,14 @@ class AppState extends ChangeNotifier {
       }
     } catch (e) {
       notice = '读取登录信息失败：$e';
+    } finally {
+      _restoring = false;
+      notifyListeners();
     }
-    initialized = true;
-    notifyListeners();
   }
 
   Future<void> configure(String http, String ws) async {
+    if (_restoring) throw ApiException('正在验证登录，请稍后重试');
     final parsedHttp = Uri.tryParse(http.trim());
     final parsedWs = Uri.tryParse(ws.trim());
     if (parsedHttp == null ||
@@ -145,12 +166,19 @@ class AppState extends ChangeNotifier {
     }
     if (user != null) await logout();
     api.dio.options.baseUrl = http.trim().replaceFirst(RegExp(r'/$'), '');
+    rememberedUser = null;
     await storage.preferences.setString('im.http', api.dio.options.baseUrl);
     await storage.preferences.setString('im.ws', ws.trim());
     notifyListeners();
   }
 
-  Future<void> login(String account, String password, String captcha) async {
+  Future<void> login(
+    String account,
+    String password,
+    String captcha, {
+    bool rememberLogin = true,
+  }) async {
+    if (_restoring) throw ApiException('正在验证登录，请稍后重试');
     final result = await api.response(
       'POST',
       '/user/login',
@@ -165,15 +193,24 @@ class AppState extends ChangeNotifier {
     if (str(profile['id']).isEmpty || api.accessToken.isEmpty) {
       throw ApiException('登录响应缺少用户信息或 Token');
     }
-    await acceptUser(profile);
+    if (str(profile['account']).isEmpty) profile['account'] = account.trim();
+    await acceptUser(profile, rememberLogin: rememberLogin);
   }
 
-  Future<void> acceptUser(Json profile) async {
+  Future<void> acceptUser(Json profile, {bool rememberLogin = true}) async {
     ++_sessionGeneration;
+    _rememberLogin = rememberLogin;
+    rememberedUser = null;
+    notice = null;
     user = ImUser(profile);
     api.userId = user!.id;
     _restoreCache();
-    await _persistSession();
+    if (rememberLogin) {
+      await _persistSession();
+    } else {
+      await storage.clearSession();
+    }
+    await storage.recordRecentAccount(httpUrl, user!);
     notifyListeners();
     unawaited(socket.connect(wsUrl, () async => api.accessToken));
     try {
@@ -185,7 +222,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _persistSession() async {
-    if (user == null) return;
+    if (user == null || !_rememberLogin || _loggingOut) return;
     await storage.saveSession({
       'server': httpUrl,
       'user': user!.data,
@@ -221,6 +258,7 @@ class AppState extends ChangeNotifier {
       _syncing = null;
       syncing = false;
       user = null;
+      rememberedUser = null;
       api.userId = '';
       api.accessToken = '';
       api.refreshToken = '';
@@ -394,6 +432,13 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void updateGroupAvatar(String id, String avatar) {
+    final group = conversations.where((item) => item.id == id).firstOrNull;
+    if (group == null) return;
+    group.data['avatar'] = avatar;
+    _changed();
+  }
+
   Future<Conversation> conversationFor(Contact contact) async {
     for (final c in conversations) {
       if (!c.isGroup && c.targetId == contact.id) return c;
@@ -422,8 +467,9 @@ class AppState extends ChangeNotifier {
     String content,
     int type, {
     ChatMessage? quote,
+    String? messageId,
   }) => {
-    'id': nextId(),
+    'id': messageId ?? nextId(),
     'senderId': user!.id,
     'conversationId': conversation.id,
     'receiverId': conversation.isGroup
@@ -662,6 +708,14 @@ class AppState extends ChangeNotifier {
         break;
       case 15:
       case 18:
+        final groupId = str(data['conversationId']);
+        if (frame.type == 18 && members.containsKey(groupId)) {
+          unawaited(
+            loadMembers(groupId).catchError((Object error) {
+              debugPrint('刷新群成员失败：$error');
+            }),
+          );
+        }
         unawaited(
           sync().catchError((Object e) {
             notice = e.toString();

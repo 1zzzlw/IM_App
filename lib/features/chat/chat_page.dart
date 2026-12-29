@@ -17,7 +17,9 @@ import '../../ui/components.dart';
 import '../../ui/theme.dart';
 import '../contacts/contacts_page.dart';
 import '../contacts/group_pages.dart';
+import '../moments/moments_page.dart';
 import '../wallet/red_packet_page.dart';
+import 'chat_extras.dart';
 import 'message_bubble.dart';
 
 class ChatPage extends StatefulWidget {
@@ -247,12 +249,13 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> menu(ChatMessage message) async {
     final mine = message.senderId == app!.user?.id;
+    final sent = message.status == 1 && !message.revoked && message.type != 99;
     final value = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
           children: [
             ListTile(
               leading: const Icon(Icons.copy_rounded),
@@ -264,6 +267,24 @@ class _ChatPageState extends State<ChatPage> {
               title: const Text('引用'),
               onTap: () => Navigator.pop(context, 'quote'),
             ),
+            if (sent)
+              ListTile(
+                leading: const Icon(Icons.forum_outlined),
+                title: const Text('查看回复'),
+                onTap: () => Navigator.pop(context, 'replies'),
+              ),
+            if (sent && message.type == 1)
+              ListTile(
+                leading: const Icon(Icons.edit_note_rounded),
+                title: const Text('转为动态草稿'),
+                onTap: () => Navigator.pop(context, 'draft'),
+              ),
+            if (sent && message.type == 5 && widget.conversation.isGroup)
+              ListTile(
+                leading: const Icon(Icons.history_rounded),
+                title: const Text('文件版本'),
+                onTap: () => Navigator.pop(context, 'versions'),
+              ),
             ListTile(
               leading: const Icon(Icons.bookmark_border_rounded),
               title: const Text('收藏'),
@@ -291,6 +312,15 @@ class _ChatPageState extends State<ChatPage> {
       case 'quote':
         setState(() => quote = message);
         break;
+      case 'draft':
+        await pushPage(context, MomentEditorPage(draftText: message.content));
+        break;
+      case 'replies':
+        await showMessageReplies(context, widget.conversation, message);
+        break;
+      case 'versions':
+        await openGroupFile(message);
+        break;
       case 'favorite':
         await runAction(
           context,
@@ -317,16 +347,27 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  Future<void> saveFile(ChatMessage message) async {
+  Future<void> openGroupFile(ChatMessage message) async {
+    await pushPage(
+      context,
+      ChatFileVersionsPage(
+        conversation: widget.conversation,
+        message: message,
+        onSave: saveFile,
+      ),
+    );
+  }
+
+  Future<void> saveFile(String url, String fileName) async {
     await runAction(context, () async {
-      if (message.url.isEmpty) throw Exception('文件还没有准备好');
+      if (url.isEmpty) throw Exception('文件还没有准备好');
       final response = await Dio().get<List<int>>(
-        message.url,
+        url,
         options: Options(responseType: ResponseType.bytes),
       );
       final bytes = Uint8List.fromList(response.data!);
       final saved = await FilePicker.platform.saveFile(
-        fileName: message.fileName,
+        fileName: fileName,
         bytes: bytes,
         dialogTitle: '保存聊天文件',
       );
@@ -503,7 +544,9 @@ class _ChatPageState extends State<ChatPage> {
                             context,
                             RedPacketDetailPage(id: str(m.data['redPacketId'])),
                           ),
-                          onFile: () => saveFile(m),
+                          onFile: () => c.isGroup && m.status == 1
+                              ? openGroupFile(m)
+                              : saveFile(m.url, m.fileName),
                         );
                       },
                     ),

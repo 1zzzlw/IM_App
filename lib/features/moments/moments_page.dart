@@ -242,8 +242,18 @@ class _MomentCardState extends State<MomentCard> {
                 PopupMenuButton<String>(
                   onSelected: (v) async {
                     if (v == 'edit') {
-                      await pushPage(context, MomentEditorPage(item: item));
-                      await widget.onChanged();
+                      await runAction(context, () async {
+                        final detail = widget.detail
+                            ? item
+                            : asJson(
+                                await app.api.get(
+                                  '/moments/detail/${item['id']}',
+                                ),
+                              );
+                        if (!context.mounted) return;
+                        await pushPage(context, MomentEditorPage(item: detail));
+                        await widget.onChanged();
+                      });
                     }
                     if (v == 'delete' &&
                         context.mounted &&
@@ -415,19 +425,50 @@ class _MomentDetailPageState extends State<MomentDetailPage> {
             ..clear()
             ..addAll(asList(result[1]));
           page = 2;
-          return result[0];
+          return asJson(result[0]);
         },
-        builder: (context, data, reload) => Column(
+        builder: (context, post, reload) => Column(
           children: [
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.all(24),
                 children: [
-                  MomentCard(
-                    item: asJson(data),
-                    detail: true,
-                    onChanged: reload,
-                  ),
+                  MomentCard(item: post, detail: true, onChanged: reload),
+                  if (post['linkedGroup'] case final Map linked
+                      when linked.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    _LinkedGroupCard(
+                      momentId: widget.id,
+                      group: asJson(linked),
+                    ),
+                  ],
+                  if (post['acceptedComment'] case final Map accepted
+                      when accepted.isNotEmpty) ...[
+                    const SectionLabel('已采纳回答'),
+                    GlassCard(
+                      padding: EdgeInsets.zero,
+                      child: ListTile(
+                        leading: UserAvatar(
+                          name: str(accepted['username']),
+                          url: str(accepted['avatar']),
+                          size: 36,
+                        ),
+                        title: Text(str(accepted['username'])),
+                        subtitle: Text(str(accepted['content'])),
+                        trailing: str(post['userId']) == app.user?.id
+                            ? TextButton(
+                                onPressed: busy
+                                    ? null
+                                    : () => adopt(null, reload),
+                                child: const Text('取消采纳'),
+                              )
+                            : const Icon(
+                                Icons.verified_outlined,
+                                color: AppColors.primary,
+                              ),
+                      ),
+                    ),
+                  ],
                   const SectionLabel('评论'),
                   if (comments.isEmpty)
                     const Text(
@@ -456,12 +497,30 @@ class _MomentDetailPageState extends State<MomentDetailPage> {
                             str(item['content']),
                             style: const TextStyle(color: AppColors.ink),
                           ),
-                          TextButton(
-                            onPressed: () => showReplies(context, item, reload),
-                            child: const Text(
-                              '查看回复',
-                              style: TextStyle(fontSize: 11),
-                            ),
+                          Wrap(
+                            children: [
+                              TextButton(
+                                onPressed: () =>
+                                    showReplies(context, item, reload),
+                                child: const Text(
+                                  '查看回复',
+                                  style: TextStyle(fontSize: 11),
+                                ),
+                              ),
+                              if (str(post['userId']) == app.user?.id &&
+                                  str(item['id']) !=
+                                      str(post['acceptedComment']?['id']))
+                                TextButton(
+                                  onPressed: busy
+                                      ? null
+                                      : () => adopt(str(item['id']), reload),
+                                  child: Text(
+                                    post['acceptedComment'] == null
+                                        ? '采纳'
+                                        : '改为采纳',
+                                  ),
+                                ),
+                            ],
                           ),
                         ],
                       ),
@@ -590,6 +649,19 @@ class _MomentDetailPageState extends State<MomentDetailPage> {
     );
   }
 
+  Future<void> adopt(String? commentId, Future<void> Function() reload) async {
+    setState(() => busy = true);
+    final app = AppScope.of(context);
+    await runAction(context, () async {
+      await app.api.put(
+        '/moments/${widget.id}/acceptedComment',
+        query: {'commentId': ?commentId},
+      );
+      await reload();
+    });
+    if (mounted) setState(() => busy = false);
+  }
+
   Future<void> showReplies(
     BuildContext context,
     Json parent,
@@ -646,21 +718,114 @@ class _MomentDetailPageState extends State<MomentDetailPage> {
   }
 }
 
+class _LinkedGroupCard extends StatefulWidget {
+  const _LinkedGroupCard({required this.momentId, required this.group});
+  final String momentId;
+  final Json group;
+
+  @override
+  State<_LinkedGroupCard> createState() => _LinkedGroupCardState();
+}
+
+class _LinkedGroupCardState extends State<_LinkedGroupCard> {
+  bool applying = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final api = AppScope.of(context).api;
+    final path = '/conversation/moment/${widget.momentId}/join';
+    final name = str(widget.group['name']);
+    return GlassCard(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: UserAvatar(
+              name: name,
+              url: str(widget.group['avatar']),
+              size: 44,
+              group: true,
+            ),
+            title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
+            subtitle: const Text(
+              '关联交流群',
+              style: TextStyle(fontSize: 12, color: AppColors.muted),
+            ),
+          ),
+          Loadable(
+            key: ValueKey(widget.group['id']),
+            load: () => api.get(path),
+            builder: (context, result, reload) {
+              final status = str(asJson(result)['status']);
+              if (status == 'available') {
+                return Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.tonal(
+                    onPressed: applying
+                        ? null
+                        : () async {
+                            setState(() => applying = true);
+                            await runAction(context, () async {
+                              await api.post(path);
+                              await reload();
+                            });
+                            if (mounted) setState(() => applying = false);
+                          },
+                    child: const Text('申请入群'),
+                  ),
+                );
+              }
+              return Align(
+                alignment: Alignment.centerRight,
+                child: status == 'pending'
+                    ? TextButton.icon(
+                        onPressed: reload,
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: const Text('等待群主审批'),
+                      )
+                    : Text(
+                        switch (status) {
+                          'member' => '已加入',
+                          'rejected' => '申请未通过',
+                          _ => '暂不可申请',
+                        },
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.muted,
+                        ),
+                      ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class MomentEditorPage extends StatefulWidget {
-  const MomentEditorPage({super.key, this.item});
+  const MomentEditorPage({super.key, this.item, this.draftText});
   final Json? item;
+  final String? draftText;
   @override
   State<MomentEditorPage> createState() => _MomentEditorPageState();
 }
 
 class _MomentEditorPageState extends State<MomentEditorPage> {
   late final TextEditingController body;
+  late Json group;
+  bool groupChanged = false;
   final List<PlatformFile> images = [];
   bool busy = false;
   @override
   void initState() {
     super.initState();
-    body = TextEditingController(text: str(widget.item?['content']));
+    body = TextEditingController(
+      text: widget.draftText ?? str(widget.item?['content']),
+    );
+    group = asJson(widget.item?['linkedGroup']);
   }
 
   @override
@@ -674,7 +839,9 @@ class _MomentEditorPageState extends State<MomentEditorPage> {
     setState(() => busy = true);
     final app = AppScope.of(context);
     try {
-      var content = body.text.contains(RegExp(r'<\w+'))
+      // 聊天内容是纯文本，消息里的尖括号也按普通文字发布。
+      var content =
+          widget.draftText == null && body.text.contains(RegExp(r'<\w+'))
           ? body.text
           : '<p>${const HtmlEscape().convert(body.text).replaceAll('\n', '<br>')}</p>';
       if (images.isNotEmpty) {
@@ -703,6 +870,8 @@ class _MomentEditorPageState extends State<MomentEditorPage> {
         'avatar': app.user!.avatar,
         'publishTime': widget.item?['publishTime'] ?? serverTime(),
         if (widget.item != null) 'id': widget.item!['id'],
+        // 空串解除关联；未调整关联时省略该字段。
+        if (groupChanged) 'linkedGroupId': str(group['id']),
       };
       if (widget.item == null) {
         await app.api.post('/moments/publish', data: data);
@@ -714,6 +883,77 @@ class _MomentEditorPageState extends State<MomentEditorPage> {
       if (mounted) toast(context, e.toString());
     } finally {
       if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> chooseGroup() async {
+    final api = AppScope.of(context).api;
+    var filter = '';
+    final chosen = await showModalBottomSheet<Json>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => SizedBox(
+        height: MediaQuery.sizeOf(context).height * .55,
+        child: Loadable(
+          load: () => api.get('/conversation/linkableGroups'),
+          builder: (context, result, reload) => StatefulBuilder(
+            builder: (context, setSheetState) {
+              final groups = asList(result);
+              final matches = groups
+                  .where(
+                    (item) => str(item['name']).toLowerCase().contains(filter),
+                  )
+                  .toList();
+              return ListView(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                children: [
+                  const SectionLabel('选择交流群'),
+                  if (groups.isNotEmpty)
+                    TextField(
+                      decoration: const InputDecoration(
+                        hintText: '搜索群名称',
+                        prefixIcon: Icon(Icons.search),
+                      ),
+                      onChanged: (value) => setSheetState(
+                        () => filter = value.trim().toLowerCase(),
+                      ),
+                    ),
+                  if (group.isNotEmpty)
+                    ListTile(
+                      leading: const Icon(Icons.link_off_rounded),
+                      title: const Text('解除关联'),
+                      onTap: () => Navigator.pop(context, <String, dynamic>{}),
+                    ),
+                  if (groups.isEmpty) const EmptyState(title: '还没有加入群聊'),
+                  if (groups.isNotEmpty && matches.isEmpty)
+                    const EmptyState(title: '没有匹配的群聊'),
+                  for (final candidate in matches)
+                    ListTile(
+                      leading: UserAvatar(
+                        name: str(candidate['name']),
+                        url: str(candidate['avatar']),
+                        size: 36,
+                        group: true,
+                      ),
+                      title: Text(str(candidate['name'])),
+                      trailing: candidate['id'] == group['id']
+                          ? const Icon(Icons.check)
+                          : null,
+                      onTap: () => Navigator.pop(context, candidate),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    if (chosen != null && mounted) {
+      setState(() {
+        group = chosen;
+        groupChanged = true;
+      });
     }
   }
 
@@ -737,6 +977,23 @@ class _MomentEditorPageState extends State<MomentEditorPage> {
             hintText: widget.item == null
                 ? '今天，有什么值得记住的小事？'
                 : '编辑内容（既有富文本保留为 HTML）',
+          ),
+        ),
+        const SizedBox(height: 12),
+        GlassCard(
+          padding: EdgeInsets.zero,
+          child: ListTile(
+            leading: group.isEmpty
+                ? const Icon(Icons.group_outlined, color: AppColors.primary)
+                : UserAvatar(
+                    name: str(group['name']),
+                    url: str(group['avatar']),
+                    size: 36,
+                    group: true,
+                  ),
+            title: Text(group.isEmpty ? '关联交流群' : str(group['name'])),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: busy ? null : chooseGroup,
           ),
         ),
         const SizedBox(height: 20),

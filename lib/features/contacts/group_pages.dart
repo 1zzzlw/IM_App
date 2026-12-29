@@ -49,6 +49,113 @@ Future<Uint8List> groupAvatarBytes() async {
   return data!.buffer.asUint8List();
 }
 
+Future<ui.Image?> _readAvatarTile(String url) async {
+  if (url.isEmpty) return null;
+  final client = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 4),
+      receiveTimeout: const Duration(seconds: 4),
+    ),
+  );
+  try {
+    final response = await client.get<Uint8List>(
+      url,
+      options: Options(responseType: ResponseType.bytes),
+    );
+    final codec = await ui.instantiateImageCodec(
+      response.data!,
+      targetWidth: 96,
+      allowUpscaling: false,
+    );
+    try {
+      return (await codec.getNextFrame()).image;
+    } finally {
+      codec.dispose();
+    }
+  } catch (_) {
+    return null;
+  } finally {
+    client.close();
+  }
+}
+
+Future<void> _updateGroupAvatar(
+  AppState app,
+  String groupId,
+  Json result,
+) async {
+  final ticket = str(result['avatarTicket']);
+  final urls = result['avatarUrls'];
+  if (ticket.isEmpty || urls is! List || urls.isEmpty) return;
+  final actor = app.user?.id;
+  final tiles = await Future.wait(
+    urls.take(9).map((url) => _readAvatarTile(str(url))),
+  );
+  final cols = tiles.length == 1 ? 1 : (tiles.length <= 4 ? 2 : 3);
+  const size = 192.0;
+  final cell = (size - 12) / cols;
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder)
+    ..drawColor(const Color(0xFFE6EDF9), BlendMode.src);
+  for (var i = 0; i < tiles.length; i++) {
+    final tile = tiles[i];
+    final countInRow = (tiles.length - (i ~/ cols) * cols).clamp(0, cols);
+    final rows = (tiles.length / cols).ceil();
+    final rect = Rect.fromLTWH(
+      (size - countInRow * cell) / 2 + i % cols * cell + 2,
+      (size - rows * cell) / 2 + i ~/ cols * cell + 2,
+      cell - 4,
+      cell - 4,
+    );
+    if (tile == null) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(8)),
+        Paint()..color = AppColors.primary,
+      );
+    } else {
+      final side = tile.width < tile.height ? tile.width : tile.height;
+      final source = Rect.fromLTWH(
+        (tile.width - side) / 2,
+        (tile.height - side) / 2,
+        side.toDouble(),
+        side.toDouble(),
+      );
+      canvas.drawImageRect(
+        tile,
+        source,
+        rect,
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+      tile.dispose();
+    }
+  }
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(size.toInt(), size.toInt());
+  picture.dispose();
+  final data = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  if (actor == null || app.user?.id != actor || data == null) return;
+
+  // 审批和直接邀请都使用后端签发的成员快照凭证，避免旧头像覆盖新成员列表。
+  final avatar = str(
+    await app.api.post(
+      '/conversation/inviteAvatar',
+      query: {'conversationId': groupId},
+      data: FormData.fromMap({
+        'avatarTicket': ticket,
+        'avatar': MultipartFile.fromBytes(
+          data.buffer.asUint8List(),
+          filename: 'group.png',
+          contentType: DioMediaType('image', 'png'),
+        ),
+      }),
+    ),
+  );
+  if (avatar.isNotEmpty && app.user?.id == actor) {
+    app.updateGroupAvatar(groupId, avatar);
+  }
+}
+
 Future<void> dealGroupInvitation(AppState app, Json item, bool accept) async {
   Uint8List bytes;
   final url = str(item['userAvatar']);
@@ -272,7 +379,7 @@ class GroupDetailPage extends StatelessWidget {
               Center(
                 child: UserAvatar(
                   name: conversation.name,
-                  url: conversation.avatar,
+                  url: str(group['groupAvatar'] ?? conversation.avatar),
                   size: 82,
                   group: true,
                 ),
@@ -379,6 +486,27 @@ class GroupDetailPage extends StatelessWidget {
                   ],
                 ),
               ),
+              if (owner) ...[
+                const SizedBox(height: 12),
+                GlassCard(
+                  padding: EdgeInsets.zero,
+                  child: ListTile(
+                    leading: const Icon(
+                      Icons.how_to_reg_outlined,
+                      color: AppColors.primary,
+                    ),
+                    title: const Text('帖子入群申请'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () async {
+                      await pushPage(
+                        context,
+                        _MomentJoinRequestsPage(groupId: conversation.id),
+                      );
+                      await reload();
+                    },
+                  ),
+                ),
+              ],
               SectionLabel(
                 '群成员 · ${members.length}',
                 trailing: TextButton.icon(
@@ -389,11 +517,21 @@ class GroupDetailPage extends StatelessWidget {
                     );
                     if (ids == null || ids.isEmpty || !context.mounted) return;
                     await runAction(context, () async {
-                      await app.api.post(
-                        '/conversation/batchInvite',
-                        query: {'conversationId': conversation.id},
-                        data: ids,
+                      final result = asJson(
+                        await app.api.post(
+                          '/conversation/batchInvite',
+                          query: {
+                            'conversationId': conversation.id,
+                            'prepareAvatar': true,
+                          },
+                          data: ids,
+                        ),
                       );
+                      try {
+                        await _updateGroupAvatar(app, conversation.id, result);
+                      } catch (_) {
+                        if (context.mounted) toast(context, '成员已入群，群头像更新失败');
+                      }
                       await reload();
                     });
                   },
@@ -553,6 +691,136 @@ class GroupDetailPage extends StatelessWidget {
       }
       await reload();
     });
+  }
+}
+
+class _MomentJoinRequestsPage extends StatefulWidget {
+  const _MomentJoinRequestsPage({required this.groupId});
+  final String groupId;
+
+  @override
+  State<_MomentJoinRequestsPage> createState() =>
+      _MomentJoinRequestsPageState();
+}
+
+class _MomentJoinRequestsPageState extends State<_MomentJoinRequestsPage> {
+  String? processing;
+
+  Future<void> decide(
+    Json applicant,
+    bool approved,
+    Future<void> Function() reload,
+  ) async {
+    final app = AppScope.of(context);
+    final groupId = widget.groupId;
+    final id = str(applicant['userId']);
+    setState(() => processing = id);
+    await runAction(context, () async {
+      final result = asJson(
+        await app.api.post(
+          '/conversation/$groupId/momentJoinRequests/$id',
+          query: {'approved': approved},
+        ),
+      );
+      if (approved) {
+        try {
+          await _updateGroupAvatar(app, groupId, result);
+        } catch (_) {
+          if (mounted) toast(context, '成员已入群，群头像更新失败');
+        }
+        try {
+          await app.loadMembers(groupId);
+          if (app.socket.state.name == 'online') {
+            app.socket.send(17, {
+              'conversationId': groupId,
+              'userId': id,
+              'username': applicant['username'],
+              'avatar': applicant['avatar'],
+              'role': 0,
+              'receiverIds': (app.members[groupId] ?? [])
+                  .map((member) => str(member['userId']))
+                  .where((memberId) => memberId != app.user?.id)
+                  .toList(),
+            });
+          }
+        } catch (_) {
+          if (mounted) toast(context, '已同意申请，群成员将在下次打开时刷新');
+        }
+      }
+      if (mounted) await reload();
+    });
+    if (mounted) setState(() => processing = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    return PageScaffold(
+      title: '帖子入群申请',
+      child: Loadable(
+        load: () =>
+            app.api.get('/conversation/${widget.groupId}/momentJoinRequests'),
+        builder: (context, data, reload) {
+          final applicants = asList(data);
+          return RefreshIndicator(
+            onRefresh: reload,
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(20),
+              children: [
+                if (applicants.isEmpty) const EmptyState(title: '暂无待处理申请'),
+                for (final applicant in applicants)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: GlassCard(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: UserAvatar(
+                              name: str(applicant['username']),
+                              url: str(applicant['avatar']),
+                              size: 42,
+                            ),
+                            title: Text(str(applicant['username'])),
+                            subtitle: Text(
+                              '申请加入 · ${clockText(applicant['requestedAt'])}',
+                            ),
+                          ),
+                          Wrap(
+                            alignment: WrapAlignment.end,
+                            spacing: 8,
+                            children: [
+                              TextButton(
+                                onPressed: processing != null
+                                    ? null
+                                    : () => decide(applicant, false, reload),
+                                child: const Text('拒绝'),
+                              ),
+                              FilledButton.tonal(
+                                onPressed: processing != null
+                                    ? null
+                                    : () => decide(applicant, true, reload),
+                                child: Text(
+                                  processing == str(applicant['userId'])
+                                      ? '处理中…'
+                                      : '同意',
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
   }
 }
 
